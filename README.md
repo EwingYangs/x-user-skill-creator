@@ -89,3 +89,7 @@ Reusable scripts in `x-user-skill-creator/scripts/`:
   curl -fsSL https://browser-use.com/cli/install.sh | bash
   ```
 - `python3`
+
+## Related
+
+- **[Twitter2Notion](https://twitter.2notion.com)** — Auto-sync your Twitter Bookmarks & My Tweets to Notion.
