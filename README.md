@@ -1,6 +1,6 @@
 # x-user-skill-creator
 
-Generate a Claude Code skill from any X/Twitter user's tweets.
+Generate an AI agent skill from any X/Twitter user's tweets.
 
 Give a Twitter profile URL → auto-scrape tweets → distill knowledge → generate a ready-to-install skill.
 
