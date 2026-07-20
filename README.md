@@ -90,6 +90,29 @@ Reusable scripts in `x-user-skill-creator/scripts/`:
   ```
 - `python3`
 
+### Optional: Xquik backend
+
+If you have an Xquik API key, the scraper can collect original tweets through
+the read API instead of using the browser workflow:
+
+```bash
+export XQUIK_API_KEY="..."
+python3 x-user-skill-creator/scripts/scrape_tweets.py \
+  --handle naval \
+  --output ./data/all-original-tweets.json \
+  --target 1000 \
+  --backend xquik
+```
+
+`--backend auto` uses Xquik when `XQUIK_API_KEY` is set, then falls back to
+`browser-use` when no key is configured. `HERMES_TWEET_API_KEY` remains a
+compatibility alias. Set `XQUIK_BASE_URL` or pass `--xquik-base-url` only when
+using a compatible gateway.
+
+The REST request uses the documented `x-api-key` header. Xquik is an independent
+third-party service. Not affiliated with X Corp. "Twitter" and "X" are
+trademarks of X Corp.
+
 ## Related
 
 - **[Twitter2Notion](https://twitter.2notion.com)** — Auto-sync your Twitter Bookmarks & My Tweets to Notion.

@@ -11,10 +11,17 @@ import sys
 import time
 import os
 import argparse
-from datetime import datetime, timedelta
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
 
 SCROLL_PAUSE = 2
 MAX_STALE_ROUNDS = 8
+DEFAULT_XQUIK_BASE_URL = "https://xquik.com"
+XQUIK_SEARCH_PATH = "/api/v1/x/tweets/search"
+
+_BROWSER_USE = None
 
 
 def find_browser_use():
@@ -30,7 +37,7 @@ def find_browser_use():
     ]:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    # Not found — print install instructions and exit
+    # Not found - print install instructions and exit
     print("ERROR: browser-use CLI not found.")
     print()
     print("Install it with:")
@@ -38,9 +45,6 @@ def find_browser_use():
     print()
     print("After installation, restart your terminal and try again.")
     sys.exit(1)
-
-
-BROWSER_USE = find_browser_use()
 
 
 def generate_date_ranges(interval_days, start_year=2009, end_date=None):
@@ -64,11 +68,141 @@ def generate_date_ranges(interval_days, start_year=2009, end_date=None):
 
 
 def run_bu(cmd):
+    global _BROWSER_USE
+    if _BROWSER_USE is None:
+        _BROWSER_USE = find_browser_use()
     result = subprocess.run(
-        [BROWSER_USE] + cmd,
+        [_BROWSER_USE] + cmd,
         capture_output=True, text=True, timeout=30
     )
     return result.stdout.strip()
+
+
+def get_xquik_api_key():
+    return (
+        os.environ.get("XQUIK_API_KEY")
+        or os.environ.get("HERMES_TWEET_API_KEY")
+        or ""
+    ).strip()
+
+
+def build_xquik_url(base_url, path, params):
+    query = urllib.parse.urlencode(params)
+    return f"{base_url.rstrip('/')}{path}?{query}"
+
+
+def request_xquik_json(base_url, api_key, path, params):
+    request = urllib.request.Request(
+        build_xquik_url(base_url, path, params),
+        headers={
+            "Accept": "application/json",
+            "X-API-Key": api_key,
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"Xquik request failed: HTTP {exc.code} {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Xquik request failed: {exc.reason}") from exc
+
+
+def first_list(value, keys):
+    if isinstance(value, list):
+        return value
+    if not isinstance(value, dict):
+        return []
+    for key in keys:
+        candidate = value.get(key)
+        if isinstance(candidate, list):
+            return candidate
+        nested = first_list(candidate, keys)
+        if nested:
+            return nested
+    return []
+
+
+def first_value(value, keys):
+    if not isinstance(value, dict):
+        return ""
+    for key in keys:
+        candidate = value.get(key)
+        if candidate not in (None, ""):
+            return str(candidate)
+    for child in value.values():
+        if isinstance(child, dict):
+            candidate = first_value(child, keys)
+            if candidate:
+                return candidate
+    return ""
+
+
+def normalize_tweet_time(value):
+    if value == "":
+        return ""
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if timestamp > 10_000_000_000:
+        timestamp /= 1000
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def normalize_xquik_tweet(raw_tweet, handle):
+    tweet_id = first_value(raw_tweet, ["id", "tweet_id", "tweetId", "rest_id"])
+    text = first_value(raw_tweet, ["text", "full_text", "fullText", "content"])
+    timestamp = first_value(
+        raw_tweet,
+        ["time", "created", "created_at", "createdAt", "date", "timestamp"],
+    )
+    url = first_value(raw_tweet, ["url", "tweet_url", "tweetUrl"])
+    if not url and tweet_id:
+        url = f"https://x.com/{handle}/status/{tweet_id}"
+    return {
+        "id": tweet_id,
+        "text": text,
+        "time": normalize_tweet_time(timestamp),
+        "url": url,
+        "likes": int(first_value(raw_tweet, ["likes", "like_count", "likeCount"]) or 0),
+        "retweets": int(first_value(raw_tweet, ["retweets", "retweet_count", "retweetCount"]) or 0),
+        "views": int(first_value(raw_tweet, ["views", "view_count", "viewCount"]) or 0),
+    }
+
+
+def find_next_cursor(response):
+    return first_value(response, ["next_cursor", "nextCursor", "cursor"])
+
+
+def search_xquik_tweets(handle, target, base_url, api_key):
+    collected = {}
+    cursor = ""
+    query = f"from:{handle} -filter:replies"
+
+    while len(collected) < target:
+        params = {"q": query, "limit": min(100, target - len(collected))}
+        if cursor:
+            params["cursor"] = cursor
+
+        response = request_xquik_json(base_url, api_key, XQUIK_SEARCH_PATH, params)
+        tweets = first_list(response, ["tweets", "data", "items", "results"])
+        if not tweets:
+            break
+
+        previous = len(collected)
+        for raw_tweet in tweets:
+            tweet = normalize_xquik_tweet(raw_tweet, handle)
+            if tweet["id"] and tweet["text"]:
+                collected[tweet["id"]] = tweet
+
+        cursor = find_next_cursor(response)
+        if not cursor or len(collected) == previous:
+            break
+
+    return collected
 
 
 def make_js_extract(handle):
@@ -126,7 +260,9 @@ def scroll_and_collect(all_tweets, handle):
 
 def save(all_tweets, output_file):
     tweets_list = sorted(all_tweets.values(), key=lambda t: t.get('time', ''), reverse=True)
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    output_directory = os.path.dirname(output_file)
+    if output_directory:
+        os.makedirs(output_directory, exist_ok=True)
     with open(output_file, 'w', encoding='utf-8') as f:
         json.dump(tweets_list, f, ensure_ascii=False, indent=2)
 
@@ -136,10 +272,27 @@ def main():
     parser.add_argument('--handle', required=True, help='Twitter handle (without @)')
     parser.add_argument('--output', required=True, help='Output JSON file path')
     parser.add_argument('--target', type=int, default=3000, help='Target tweet count')
+    parser.add_argument(
+        '--backend',
+        choices=['auto', 'browser', 'xquik'],
+        default='auto',
+        help='Tweet collection backend: auto uses Xquik when an API key is set, otherwise browser-use',
+    )
+    parser.add_argument(
+        '--xquik-base-url',
+        default=os.environ.get('XQUIK_BASE_URL', DEFAULT_XQUIK_BASE_URL),
+        help='Xquik API base URL',
+    )
     args = parser.parse_args()
 
     handle = args.handle.lstrip('@')
     all_tweets = {}
+    api_key = get_xquik_api_key()
+    use_xquik = args.backend == 'xquik' or (args.backend == 'auto' and bool(api_key))
+
+    if args.backend == 'xquik' and not api_key:
+        print("ERROR: XQUIK_API_KEY or HERMES_TWEET_API_KEY is required for --backend xquik.")
+        sys.exit(1)
 
     # Load existing if present
     if os.path.exists(args.output):
@@ -150,6 +303,17 @@ def main():
 
     target = args.target
     print(f"Target: {target} tweets")
+
+    if use_xquik:
+        print(f"\nCollecting @{handle} tweets with Xquik...")
+        try:
+            all_tweets.update(search_xquik_tweets(handle, target, args.xquik_base_url, api_key))
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}")
+            sys.exit(1)
+        save(all_tweets, args.output)
+        print(f"Done! Total: {len(all_tweets)} tweets -> {args.output}")
+        return
 
     # Phase 1: profile page scroll
     print(f"\nPhase 1: Scrolling profile page for @{handle}...")
@@ -167,7 +331,7 @@ def main():
     if len(all_tweets) >= target:
         print(f"\nReached target {target}!")
         save(all_tweets, args.output)
-        print(f"Done! Total: {len(all_tweets)} tweets → {args.output}")
+        print(f"Done! Total: {len(all_tweets)} tweets -> {args.output}")
         return
 
     # Phase 2: date-range search
@@ -204,11 +368,11 @@ def main():
 
         new = len(all_tweets) - prev
         if new > 0:
-            print(f"  [{i+1}/{len(ranges)}] {since}→{until} +{new} → total {len(all_tweets)}")
+            print(f"  [{i+1}/{len(ranges)}] {since}->{until} +{new} -> total {len(all_tweets)}")
             save(all_tweets, args.output)
 
     save(all_tweets, args.output)
-    print(f"\nDone! Total: {len(all_tweets)} tweets → {args.output}")
+    print(f"\nDone! Total: {len(all_tweets)} tweets -> {args.output}")
 
 
 if __name__ == '__main__':

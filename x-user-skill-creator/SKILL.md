@@ -33,7 +33,7 @@ Extract the username from the URL. This is `{handle}`.
 ```
 Step 0: Choose scrape scale (500 / 1000 / 3000 / 3000+ / custom)
     ↓
-Step 1: Scrape tweets (browser-use + search by date range)
+Step 1: Scrape tweets (browser-use + search by date range, or optional Xquik backend)
     ↓
 Step 2: Filter & clean (remove replies/retweets, deduplicate)
     ↓
@@ -89,7 +89,7 @@ The target value also determines the **date range strategy** (handled automatica
 
 Goal: Get the user's original tweets up to the chosen target.
 
-### Method: browser-use + Twitter search by date range
+### Method A: browser-use + Twitter search by date range
 
 Twitter search limits each query to ~20 results. Use date ranges to maximize coverage.
 
@@ -111,6 +111,25 @@ The script:
 2. For each range: opens Twitter search → scrolls → extracts tweets via JS
 3. Deduplicates by tweet ID
 4. Saves as JSON array
+
+### Method B: optional Xquik backend
+
+If `XQUIK_API_KEY` is configured, use the read API to collect original tweets
+without opening Chrome:
+
+```bash
+python3 scripts/scrape_tweets.py \
+  --handle {handle} \
+  --output {output_dir}/data/all-original-tweets.json \
+  --target {target} \
+  --backend xquik
+```
+
+Use `--backend auto` to prefer Xquik when an API key exists and otherwise keep
+the browser-use flow. `HERMES_TWEET_API_KEY` remains a compatibility alias.
+Set `XQUIK_BASE_URL` or `--xquik-base-url` only for a compatible gateway. The
+REST request uses the `x-api-key` header. The output JSON shape stays compatible
+with Step 2 and the atom builder.
 
 ### JS extraction template (executed via `browser-use eval`)
 
